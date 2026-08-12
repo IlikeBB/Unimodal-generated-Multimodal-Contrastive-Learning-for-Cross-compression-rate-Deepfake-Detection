@@ -21,7 +21,7 @@ Multimodal deepfake detection for `FaceForensics++ (FF++)`, combining facial ima
 - **Three-signal fusion**: video/rPPG, facial landmarks, and text-prompt embeddings.
 - **Cross-compression setup**: training/evaluation workflows cover `raw`, `c23`, and `c40`.
 - **Parallel training runner**: `train.sh` launches multiple jobs with configurable parallelism.
-- **LFS model checkpoints**: 12 trained `best_model_*.pt` checkpoints are tracked with Git LFS.
+- **External model checkpoints**: trained `best_model_*.pt` files are intentionally not bundled in the current branch.
 
 > This repository reflects the current research snapshot. Some dataset paths, CUDA device choices, and output roots still mirror the original lab environment and may need local edits before training.
 
@@ -52,7 +52,7 @@ Multimodal deepfake detection for `FaceForensics++ (FF++)`, combining facial ima
 | Inference entry | `inference.py` with a hardcoded `Args` example |
 | Parallel runner | `train.sh` |
 | Resume helpers | `train_resume_bs4.sh`, `train_resume_bs2.sh` |
-| Model checkpoints | Git LFS-tracked `.pt` files under `model_results/github_feedbackv2/runs/` |
+| Model checkpoints | Not bundled in the current branch; keep large `.pt` files outside normal Git commits |
 | Pretrained backbones | `module/rppg_weight/`, `module/LRNet_org_weights/` |
 
 ## Architecture
@@ -133,18 +133,11 @@ If PyTorch needs a specific CUDA build, install the matching PyTorch package fir
 
 ## Model Weights
 
-### Pull Weights
+### Current Status
 
-The trained `.pt` checkpoints are stored with Git LFS. After cloning:
+Trained `.pt` checkpoints are intentionally not bundled in the current branch. Keep large model files in local storage, a release asset, Git LFS with confirmed quota, or an external model registry.
 
-```bash
-git lfs install
-git lfs pull
-```
-
-### Included LFS Checkpoints
-
-This snapshot includes 12 trained classifiers:
+The expected checkpoint layout is:
 
 | Compression | Subsets |
 | --- | --- |
@@ -152,10 +145,17 @@ This snapshot includes 12 trained classifiers:
 | `c23` | `DF`, `F2F`, `FS`, `NT` |
 | `c40` | `DF`, `F2F`, `FS`, `NT` |
 
-They are stored under:
+Use this path pattern when restoring checkpoints locally:
 
 ```text
 model_results/github_feedbackv2/runs/[<compression>]Demo_exper_init_1/FF++/all/<subset>/weight/best_model_<subset>.pt
+```
+
+If weights are distributed through Git LFS in a separate branch or release, install LFS before pulling:
+
+```bash
+git lfs install
+git lfs pull
 ```
 
 Pretrained backbone files:

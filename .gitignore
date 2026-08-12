@@ -1,0 +1,10 @@
+# Local runtime artifacts
+__pycache__/
+*.py[cod]
+
+# Local experiment outputs
+model_results/**/*.pt
+model_results/**/metrics/
+model_results/**/scores/
+model_results/**/logs/
+model_results/**/run_records/
