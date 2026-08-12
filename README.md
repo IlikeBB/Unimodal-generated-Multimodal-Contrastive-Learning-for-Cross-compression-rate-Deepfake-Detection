@@ -1,205 +1,246 @@
-# Unimodal-generated-Multimodal-Contrastive-Learning-for-Cross-compression-rate-Deepfake-Detection (UMCL)
+<div align="center">
 
-## Celebration
+# UMCL
 
-Congratulations! Our work has been accepted for publication in IJCV.
+### Unimodal-generated Multimodal Contrastive Learning for Cross-compression-rate Deepfake Detection
 
-- IJCV: https://dl.acm.org/doi/10.1007/s11263-025-02606-0
-- arXiv: https://arxiv.org/abs/2511.18983
+[![IJCV](https://img.shields.io/badge/IJCV-accepted-2f6fdd)](https://dl.acm.org/doi/10.1007/s11263-025-02606-0)
+[![arXiv](https://img.shields.io/badge/arXiv-2511.18983-b31b1b)](https://arxiv.org/abs/2511.18983)
+[![PyTorch](https://img.shields.io/badge/PyTorch-project-ee4c2c)](https://pytorch.org/)
+[![Git LFS](https://img.shields.io/badge/model%20weights-Git%20LFS-7057ff)](https://git-lfs.com/)
 
-UMCL is a multimodal deepfake detection project built for `FaceForensics++ (FF++)`. The model combines three signal sources:
+Multimodal deepfake detection for `FaceForensics++ (FF++)`, combining facial image sequences, landmark dynamics, rPPG features, and CLIP text prompts.
 
-- facial image sequences
-- facial landmarks and landmark differences
-- rPPG features and text prompts through a CLIP text encoder
+</div>
 
-The current codebase supports:
+---
 
-- training with `train_main.py`
-- evaluation with `test_alignment_all.py`
-- single-sample inference with `inference.py`
+## Highlights
 
-This README reflects the project as it exists in this folder, including its current hardcoded paths, data assumptions, and output locations.
+- **Accepted by IJCV**: paper DOI and arXiv links are provided above.
+- **Three-signal fusion**: video/rPPG, facial landmarks, and text-prompt embeddings.
+- **Cross-compression setup**: training/evaluation workflows cover `raw`, `c23`, and `c40`.
+- **Parallel training runner**: `train.sh` launches multiple jobs with configurable parallelism.
+- **LFS model checkpoints**: 12 trained `best_model_*.pt` checkpoints are tracked with Git LFS.
 
-## 1. Overview
+> This repository reflects the current research snapshot. Some dataset paths, CUDA device choices, and output roots still mirror the original lab environment and may need local edits before training.
 
-- `FF++` is the only supported finetuning and evaluation dataset.
-- The visual branch uses `ViT_ST_ST_Compact3_TDC_gra_sharp`.
-- The landmark branch uses `DualLRNet`.
-- The text branch uses the bundled implementation under `module/clip`.
-- The project expects these pretrained weights:
-  - `module/rppg_weight/Physformer_VIPL_fold1.pkl`
-  - `module/LRNet_org_weights/g1.pth`
-  - `module/LRNet_org_weights/g2.pth`
-- Training logs and model outputs are written to:
-  - `model_results/`
-  - `2025_logger_beta03/`
+## Table of Contents
 
-## 2. Project Structure
+- [Repository Status](#repository-status)
+- [Architecture](#architecture)
+- [Project Layout](#project-layout)
+- [Installation](#installation)
+- [Model Weights](#model-weights)
+- [Dataset Preparation](#dataset-preparation)
+- [Training](#training)
+- [Evaluation](#evaluation)
+- [Single-sample Inference](#single-sample-inference)
+- [Important Arguments](#important-arguments)
+- [Outputs](#outputs)
+- [Known Limitations](#known-limitations)
+- [Troubleshooting](#troubleshooting)
+- [Citation](#citation)
+
+## Repository Status
+
+| Area | Current State |
+| --- | --- |
+| Dataset | FF++ only |
+| Training entry | `train_main.py` |
+| Evaluation entry | `test_alignment_all.py` |
+| Inference entry | `inference.py` with a hardcoded `Args` example |
+| Parallel runner | `train.sh` |
+| Resume helpers | `train_resume_bs4.sh`, `train_resume_bs2.sh` |
+| Model checkpoints | Git LFS-tracked `.pt` files under `model_results/github_feedbackv2/runs/` |
+| Pretrained backbones | `module/rppg_weight/`, `module/LRNet_org_weights/` |
+
+## Architecture
+
+UMCL uses a multimodal PAD classifier implemented in `module/base_model.py`.
 
 ```text
-UMCL/
-|-- train_main.py                  # main training script
-|-- test_alignment_all.py          # main evaluation script
-|-- inference.py                   # single-sample inference example
-|-- train.sh                       # training shell script example
-|-- test.sh                        # evaluation shell script example
-|-- config_val_160/                # train / val / test split files
-|-- module/
-|   |-- base_model.py              # multimodal classifier
-|   |-- landmark_model.py          # landmark encoder
-|   |-- rPPG_model.py              # rPPG / video backbone
-|   |-- prompt_rppg.py             # text prompt templates
-|   |-- clip/                      # bundled CLIP implementation
-|   |-- LRNet_org_weights/         # pretrained LRNet weights
-|   `-- rppg_weight/               # pretrained rPPG weights
-|-- util/
-|   |-- dataloader_FF_landmark.py  # FF++ dataloader
-|   |-- config.py                  # argument definitions
-|   |-- logger.py                  # logger utility
-|   |-- optim_tools.py             # optimizer utility
-|   `-- phy_calc.py                # physiological signal utilities
-`-- model_results/                 # saved model checkpoints
+Face frames                  -> rPPG / video backbone --+
+Landmarks + landmark diff    -> DualLRNet --------------+--> Feature alignment --> Binary classifier
+Text prompt templates        -> CLIP text encoder ------+
 ```
 
-## 3. Environment
+Main components:
 
-Recommended environment:
+- `ViT_ST_ST_Compact3_TDC_gra_sharp`: video/rPPG backbone.
+- `DualLRNet`: landmark and landmark-difference encoder.
+- Bundled `module/clip`: CLIP text encoder implementation.
+- `PAD_Classifier`: three-branch fusion classifier.
+- `FeatureAlignmentModule`: cosine-alignment layer for text, rPPG, and landmark embeddings.
 
-- Python 3.9 to 3.12
-- CUDA-capable GPU
+The classifier outputs a two-class prediction:
+
+- `0`: fake
+- `1`: real
+
+## Project Layout
+
+```text
+UMCL_Parallel/
+|-- train_main.py                  # Main training script
+|-- test_alignment_all.py          # Main evaluation script
+|-- inference.py                   # Single-sample inference example
+|-- train.sh                       # Parallel training runner
+|-- train_resume_bs4.sh            # Resume helper for bs=4 recovery
+|-- train_resume_bs2.sh            # Resume helper for bs=2 recovery
+|-- test.sh                        # Evaluation shell script example
+|-- config_val_160/                # FF++ split files
+|-- module/
+|   |-- base_model.py              # PAD_Classifier and feature alignment
+|   |-- rPPG_model.py              # rPPG / video backbone
+|   |-- landmark_model.py          # DualLRNet landmark encoder
+|   |-- prompt_rppg.py             # Real/fake text prompt templates
+|   |-- clip/                      # Bundled CLIP implementation
+|   |-- LRNet_org_weights/         # Pretrained LRNet weights
+|   `-- rppg_weight/               # Pretrained rPPG weights
+|-- util/
+|   |-- config.py                  # CLI argument definitions
+|   |-- dataloader_FF_landmark.py  # FF++ frame/landmark dataloader
+|   |-- loss_function.py           # Affinity loss helpers
+|   |-- optim_tools.py             # AdamW parameter grouping
+|   |-- phy_calc.py                # rPPG filtering and HR utilities
+|   `-- logger.py                  # Logging helper
+`-- model_results/                 # Checkpoints, metrics, logs, and run records
+```
+
+## Installation
+
+Recommended runtime:
+
 - Linux or WSL
+- Python 3.9+
+- CUDA-capable GPU
+- Git LFS for model checkpoints
 
-Main Python dependencies:
-
-- `torch`
-- `torchvision`
-- `numpy`
-- `Pillow`
-- `scikit-learn`
-- `scipy`
-- `pytz`
-
-There is currently no `requirements.txt` in this project. A minimal manual installation looks like this:
+Minimal package set:
 
 ```bash
-pip install torch torchvision numpy pillow scikit-learn scipy pytz
+pip install torch torchvision numpy pillow scikit-learn scipy pytz tqdm ftfy regex
 ```
 
-If your PyTorch installation depends on a specific CUDA version, install the matching PyTorch build first, then install the remaining packages.
+Install Git LFS before cloning or pulling model weights:
 
-## 4. Dataset Preparation
-
-### 4.1 Hardcoded Dataset Paths
-
-`util/dataloader_FF_landmark.py` currently hardcodes the FF++ root directories as:
-
-```python
-self.real_root_dir = "/ssd7/chihyi/Dataset/DeepFake_Dataset/FF++_landmark_c23/original_sequences"
-self.fake_root_dir = "/ssd7/chihyi/Dataset/DeepFake_Dataset/FF++_landmark_c23/manipulated_sequences"
+```bash
+git lfs install
 ```
 
-If your dataset is stored elsewhere, you must edit these lines before training or evaluation.
+If PyTorch needs a specific CUDA build, install the matching PyTorch package first, then install the remaining dependencies.
 
-### 4.2 Expected Directory Layout
+## Model Weights
 
-The dataloader expects a structure similar to:
+### Pull Weights
+
+The trained `.pt` checkpoints are stored with Git LFS. After cloning:
+
+```bash
+git lfs install
+git lfs pull
+```
+
+### Included LFS Checkpoints
+
+This snapshot includes 12 trained classifiers:
+
+| Compression | Subsets |
+| --- | --- |
+| `raw` | `DF`, `F2F`, `FS`, `NT` |
+| `c23` | `DF`, `F2F`, `FS`, `NT` |
+| `c40` | `DF`, `F2F`, `FS`, `NT` |
+
+They are stored under:
 
 ```text
-FF++_landmark_c23/
-|-- original_sequences/
-|   `-- youtube/
-|       `-- c23/
-|           |-- crop_MTCNN/
-|           |   `-- 000/
-|           |       `-- face0/
-|           |           |-- 0001.jpg
-|           |           |-- 0002.jpg
-|           |           `-- ...
-|           `-- video_landmark_new/
-|               `-- 000.txt
-`-- manipulated_sequences/
-    |-- Deepfakes/
-    |-- Face2Face/
-    |-- FaceSwap/
-    `-- NeuralTextures/
-        `-- c23/
-            |-- crop_MTCNN/
-            |   `-- 000_003/
-            |       `-- face0/
-            |           |-- 0001.jpg
-            |           `-- ...
-            `-- video_landmark_new/
-                `-- 000_003.txt
+model_results/github_feedbackv2/runs/[<compression>]Demo_exper_init_1/FF++/all/<subset>/weight/best_model_<subset>.pt
 ```
 
-### 4.3 Split Files
+Pretrained backbone files:
 
-Dataset splits are controlled by the text files under `config_val_160/`:
+```text
+module/rppg_weight/Physformer_VIPL_fold1.pkl
+module/LRNet_org_weights/g1.pth
+module/LRNet_org_weights/g2.pth
+```
 
-- `FF++_train.txt`
-- `FF++_train2.txt`
-- `FF++_val.txt`
-- `FF++_test.txt`
-- `FF++_test2.txt`
+## Dataset Preparation
 
-Each line uses this format:
+### Expected Split Format
+
+Dataset splits live in `config_val_160/`:
+
+```text
+FF++_train.txt
+FF++_train2.txt
+FF++_val.txt
+FF++_test.txt
+FF++_test2.txt
+```
+
+Each line uses:
 
 ```text
 subset,subject,label
 ```
 
-Example:
+Examples:
 
 ```text
 youtube,000,+1
 Deepfakes,000_003,-1
 ```
 
-Where:
+Label meaning:
 
-- `+1` means real
-- `-1` means fake
+- `+1`: real
+- `-1`: fake
 
-### 4.4 Landmark Format
+### Expected FF++ Layout
 
-Landmark files are loaded with `numpy.loadtxt()`, so each file is expected to be a plain text numeric matrix where each row corresponds to one frame.
-
-The current model expects:
-
-- `136` values per frame, corresponding to `68` landmark points in `(x, y)` format
-
-### 4.5 Minimum Frame Requirement
-
-The default sequence length is `160`. If a sample has fewer than `seq_len - 30` usable frames, the dataloader skips it.
-
-## 5. Pretrained and Output Weights
-
-The project currently depends on these pretrained files:
-
-- `module/rppg_weight/Physformer_VIPL_fold1.pkl`
-- `module/LRNet_org_weights/g1.pth`
-- `module/LRNet_org_weights/g2.pth`
-
-Trained classifier checkpoints are saved under:
+`util/dataloader_FF_landmark.py` expects FF++ crops and landmark text files:
 
 ```text
-model_results/<experiment_name>/FF++/all/<subset>/weight/
+FF++_landmark_c23/
+|-- original_sequences/
+|   `-- youtube/
+|       `-- c23/
+|           |-- crop_MTCNN/<subject>/face0/*.jpg
+|           `-- video_landmark_new/<subject>.txt
+`-- manipulated_sequences/
+    |-- Deepfakes/
+    |-- Face2Face/
+    |-- FaceSwap/
+    `-- NeuralTextures/
+        `-- c23/
+            |-- crop_MTCNN/<subject>/face0/*.jpg
+            `-- video_landmark_new/<subject>.txt
 ```
 
-Typical filenames:
+Current hardcoded roots:
 
-- `best_model_DF.pt`
-- `best_model_F2F.pt`
-- `best_model_FS.pt`
-- `best_model_NT.pt`
-- `best_auc.pt`
+```python
+self.real_root_dir = "/ssd7/chihyi/Dataset/DeepFake_Dataset/FF++_landmark_c23/original_sequences"
+self.fake_root_dir = "/ssd7/chihyi/Dataset/DeepFake_Dataset/FF++_landmark_c23/manipulated_sequences"
+```
 
-## 6. Training
+Edit those paths before running on another machine.
 
-### 6.1 Run Training Directly
+### Landmark Requirements
 
-You can start from the settings in `train.sh`. Example:
+Landmark files are loaded with `numpy.loadtxt()` and are expected to contain:
+
+- one row per frame
+- `136` values per row
+- `68` landmark points in `(x, y)` format
+
+Default sequence length is `160`. Samples with fewer than `seq_len - 30` usable frames are skipped.
+
+## Training
+
+### Direct Single-run Example
 
 ```bash
 python train_main.py \
@@ -230,42 +271,41 @@ python train_main.py \
   --classifier_module mlp
 ```
 
-### 6.2 Train All Four Manipulation Types
+### Parallel Training
 
-`train.sh` loops over:
+`train.sh` runs a parallel grid across:
 
-- `DF`
-- `NT`
-- `FS`
-- `F2F`
-
-Run it with:
+- compression rates: `raw`, `c23`, `c40`
+- manipulation subsets: `DF`, `NT`, `FS`, `F2F`
+- maximum parallel jobs: `4`
 
 ```bash
 bash train.sh
 ```
 
-### 6.3 Training Outputs
-
-Training logs are written to:
+Default output roots in `train.sh`:
 
 ```text
-2025_logger_beta03/train/<experiment_name>/FF++/all/<subset>/
+/ssd8/chihyu/Project/UMCL_Parallel/model_results/github_feedbackv2/runs
+/ssd8/chihyu/Project/UMCL_Parallel/model_results/github_feedbackv2/runs/logs
 ```
 
-Model weights are written to:
+Edit these paths if your project is not under `/ssd8/chihyu/Project/UMCL_Parallel`.
 
-```text
-model_results/<experiment_name>/FF++/all/<subset>/weight/
+### Resume Helpers
+
+For recovery after OOM or interrupted training:
+
+```bash
+bash train_resume_bs4.sh
+bash train_resume_bs2.sh
 ```
 
-If `weight/` already exists, `train_main.py` currently treats that subset as already processed and exits.
+The resume scripts write to dedicated `run_records/resume_*` folders and keep the original artifacts separate.
 
-## 7. Evaluation
+## Evaluation
 
-### 7.1 Run Evaluation Directly
-
-Example:
+### Direct Evaluation Example
 
 ```bash
 python test_alignment_all.py \
@@ -296,13 +336,7 @@ python test_alignment_all.py \
   --classifier_module mlp
 ```
 
-### 7.2 Use the Evaluation Script
-
-```bash
-bash test.sh
-```
-
-### 7.3 Metrics
+### Metrics
 
 `test_alignment_all.py` reports:
 
@@ -313,19 +347,17 @@ bash test.sh
 - `ACER`
 - `TP / TN / FP / FN`
 
-It also saves labels and prediction scores as `.pkl` files under:
+Prediction scores are saved as `.pkl` files under:
 
 ```text
 2025_logger_beta03/test/<experiment_name>/FF++/all/<subset>/prob_save/
 ```
 
-## 8. Single-Sample Inference
+## Single-sample Inference
 
-`inference.py` is not yet implemented as a standard command-line interface. It currently uses a hardcoded `Args` class at the bottom of the file. There are two practical ways to use it.
+`inference.py` currently uses a hardcoded `Args` class rather than a standard CLI.
 
-### 8.1 Option 1: Edit the Paths in `inference.py`
-
-Update the values in:
+Edit the example at the bottom of `inference.py`:
 
 ```python
 class Args:
@@ -344,145 +376,133 @@ Then run:
 python inference.py
 ```
 
-### 8.2 Option 2: Call It from Python
+Output includes:
 
-```python
-from inference import run_inference
-
-class Args:
-    image_dir = "/path/to/face0"
-    landmark_path = "/path/to/sample.txt"
-    checkpoint = "./model_results/.../best_model_DF.pt"
-    rppg_path = "./module/rppg_weight/Physformer_VIPL_fold1.pkl"
-    lrnet_comp = "c23"
-    seq_len = 160
-    device = "cuda"
-
-run_inference(Args())
-```
-
-### 8.3 Inference Output
-
-Inference prints:
-
-- checkpoint path
-- number of frames used
-- landmark file path
 - predicted label: `real` or `fake`
 - `prob_fake`
 - `prob_real`
-- cross-modal similarity values
+- `sim_tr`: text-rPPG similarity
+- `sim_tl`: text-landmark similarity
+- `sim_rl`: rPPG-landmark similarity
 
-## 9. Main Arguments
+## Important Arguments
 
-Common arguments are defined in `util/config.py`.
+| Argument | Meaning |
+| --- | --- |
+| `--exper_name` | Experiment name used to build output folders |
+| `--finetune_dataset` | Currently only `FF++` |
+| `--subset` | Training subset: `DF`, `F2F`, `FS`, or `NT` |
+| `--cross_subset` | Evaluation subset |
+| `--train_rate` | Training compression: `raw`, `c23`, or `c40` |
+| `--test_comp` | Evaluation compression |
+| `--seq_len` | Clip length, default `160` |
+| `--bs` | Batch size |
+| `--output_root` | Model output root |
+| `--log_root` | Log output root |
+| `--text_prompt_weight` | Text-prompt feature weight |
+| `--Mask_prob` | Probability of random modality masking |
+| `--Mask_percentage` | Mask ratio |
+| `--max_mask_count` | Maximum masked modalities |
+| `--phy_loss_w` | Physiological loss weight |
+| `--CCTL_w` | CCTL loss weight |
+| `--aff_loss_w` | Affinity loss weight |
+| `--classifier_module` | `mlp` or `trans_mlp` |
 
-### 9.1 Dataset and Experiment Settings
+## Outputs
 
-- `--exper_name`: experiment name
-- `--finetune_dataset`: currently only `FF++`
-- `--subset`: training fake subset, typically `DF`, `F2F`, `FS`, or `NT`
-- `--cross_subset`: fake subset used for evaluation
-- `--train_rate`: training compression level, one of `raw`, `c23`, `c40`
-- `--test_comp`: evaluation compression level
-- `--seq_len`: sequence length, default `160`
-- `--bs`: batch size
-
-### 9.2 Prompt and Mask Settings
-
-- `--text_prompt_weight`: text prompt loss weight
-- `--Mask_prob`: probability of applying random modality masking
-- `--Mask_percentage`: masking ratio
-- `--max_mask_count`: maximum number of masked modalities
-- `--text_prompt_filter`: whether evaluation uses fixed prompt text
-
-### 9.3 Loss Weights
-
-- `--phy_loss_w`: physiological loss weight
-- `--CCTL_w`: alignment-related loss weight
-- `--aff_loss_w`: affinity loss weight
-- `--aff_alpha`
-- `--aff_beta`
-- `--CCAL_alpha`
-- `--CCAL_beta`
-
-### 9.4 Classifier Settings
-
-- `--classifier_module mlp`
-- `--classifier_module trans_mlp`
-
-## 10. Output Summary
-
-### 10.1 Training
+Training:
 
 ```text
-2025_logger_beta03/train/<experiment_name>/FF++/all/<subset>/
 model_results/<experiment_name>/FF++/all/<subset>/weight/
+2025_logger_beta03/train/<experiment_name>/FF++/all/<subset>/
 ```
 
-### 10.2 Evaluation
+Parallel github-feedback run artifacts:
+
+```text
+model_results/github_feedbackv2/runs/
+model_results/github_feedbackv2/runs/logs/
+model_results/github_feedbackv2/runs/run_records/
+```
+
+Evaluation:
 
 ```text
 2025_logger_beta03/test/<experiment_name>/FF++/all/<subset>/
 2025_logger_beta03/test/<experiment_name>/FF++/all/<subset>/prob_save/
 ```
 
-## 11. Known Limitations
+## Known Limitations
 
-- Only `FF++` is supported for finetuning and evaluation.
-- Dataset root paths are hardcoded in the dataloader.
-- `train_main.py` hardcodes `CUDA_VISIBLE_DEVICES`.
-- `test_alignment_all.py` also hardcodes `CUDA_VISIBLE_DEVICES`.
-- `inference.py` is not yet a proper CLI tool.
-- The project does not include `requirements.txt`, `environment.yml`, or a complete preprocessing pipeline.
-- The folder still contains `__pycache__`, historical logs, and saved model outputs. If this repository will be shared publicly, cleanup is recommended.
+- FF++ is the only supported finetuning/evaluation dataset.
+- Dataset roots are still hardcoded in `util/dataloader_FF_landmark.py`.
+- `train_main.py` and `test_alignment_all.py` hardcode `CUDA_VISIBLE_DEVICES`.
+- `inference.py` is not yet an argparse-based CLI.
+- The project does not include a formal `requirements.txt` or `environment.yml`.
+- Historical run artifacts, metrics, scores, and `__pycache__` files may exist in local working copies.
+- The included LFS checkpoints are large. Pulling all weights requires substantial bandwidth and disk space.
 
-## 12. Troubleshooting
+## Troubleshooting
 
-### 12.1 Dataset Not Found
+### Dataset not found
 
-Check the following:
+Check:
 
-- the dataset root paths in `util/dataloader_FF_landmark.py`
-- whether subject names in `config_val_160/*.txt` match the actual directories
-- whether `crop_MTCNN/<subject>/face0/*.jpg` exists
-- whether `video_landmark_new/<subject>.txt` exists
+- `real_root_dir` and `fake_root_dir` in `util/dataloader_FF_landmark.py`
+- subject names in `config_val_160/*.txt`
+- `crop_MTCNN/<subject>/face0/*.jpg`
+- `video_landmark_new/<subject>.txt`
 
-### 12.2 Wrong GPU Device
+### Wrong GPU
 
-The scripts currently hardcode:
+Update hardcoded device settings before running:
 
-- `train_main.py`: `os.environ["CUDA_VISIBLE_DEVICES"] = "4"`
-- `test_alignment_all.py`: `os.environ["CUDA_VISIBLE_DEVICES"] = "2"`
+```python
+os.environ["CUDA_VISIBLE_DEVICES"] = "..."
+```
 
-Update them for your machine before running.
+Known locations:
 
-### 12.3 Incomplete Final Batch Gets Skipped
+- `train_main.py`
+- `test_alignment_all.py`
 
-`test_alignment_all.py` skips a batch if `face_images.shape[0] != batch_size`. In practice, this usually happens on the last batch when the sample count is not divisible by the batch size.
+### Git LFS files did not download
 
-## 13. Recommended Cleanup
+Run:
 
-If you want to make this project easier for other people to use, the highest-value next steps are:
+```bash
+git lfs install
+git lfs pull
+git lfs ls-files
+```
 
-1. Replace hardcoded dataset paths with arguments or environment variables.
-2. Add a `requirements.txt` or `environment.yml`.
-3. Convert `inference.py` into a standard argparse-based CLI.
-4. Remove hardcoded `CUDA_VISIBLE_DEVICES`.
-5. Clean up old logs, saved outputs, and `__pycache__`.
+### Final batch skipped
 
-## 14. Citation
+`test_alignment_all.py` skips batches where `face_images.shape[0] != batch_size`. This usually affects the final incomplete batch.
 
-If this code corresponds to a paper, thesis, or internal research project, this section should be updated with:
+## Recommended Cleanup
 
-- paper title
-- authors
-- publication year
-- paper link
-- BibTeX
+High-value follow-up work:
 
-No clear citation metadata was found in this folder, so this README does not invent one.
-Our work has been accepted for publication in IJCV. Congratulations to the team.
+1. Replace hardcoded dataset roots with CLI arguments or environment variables.
+2. Remove hardcoded `CUDA_VISIBLE_DEVICES`.
+3. Add `requirements.txt` or `environment.yml`.
+4. Convert `inference.py` to a real CLI.
+5. Move long-running training configuration into a YAML file.
+6. Keep large checkpoints in Git LFS or an external model registry.
+7. Exclude `__pycache__`, transient logs, and intermediate metrics from source control.
 
-- IJCV: https://dl.acm.org/doi/10.1007/s11263-025-02606-0
-- arXiv: https://arxiv.org/abs/2511.18983
+## Citation
+
+Please cite the IJCV paper when using this project:
+
+```bibtex
+@article{umcl2025,
+  title   = {Unimodal-generated Multimodal Contrastive Learning for Cross-compression-rate Deepfake Detection},
+  journal = {International Journal of Computer Vision},
+  year    = {2025},
+  doi     = {10.1007/s11263-025-02606-0}
+}
+```
+
+If author metadata is required, please update this BibTeX entry from the official publication page.
