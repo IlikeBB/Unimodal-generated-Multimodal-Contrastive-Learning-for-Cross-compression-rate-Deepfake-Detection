@@ -79,7 +79,7 @@ def getSubjects(configPath, real, fake):
 
 class FFv2_Dataset(Dataset):
     def __init__(self, train, seq_length=300, real_or_fake="both", real="all", fake="all", comp="c23", 
-                 if_fg=True, if_land=True, if_bg=False,validate=False):
+                 if_fg=True, if_land=True, if_bg=False,validate=False, data_root=""):
         
         real_subsets = ['actors', 'youtube', 'all']
         fake_subsets = ['DF', "F2F", "FS", "NT", 'all']
@@ -109,8 +109,9 @@ class FFv2_Dataset(Dataset):
             self.train = False
             self.config = "config_val_160/FF++_val.txt"
         
-        self.real_root_dir = f"/ssd7/chihyi/Dataset/DeepFake_Dataset/FF++_landmark_c23/original_sequences"
-        self.fake_root_dir = f"/ssd7/chihyi/Dataset/DeepFake_Dataset/FF++_landmark_c23/manipulated_sequences"
+        self.data_root = data_root or os.environ.get("FF_LANDMARK_ROOT", "/ssd7/chihyi/Dataset/DeepFake_Dataset/FF++_landmark_c23")
+        self.real_root_dir = os.path.join(self.data_root, "original_sequences")
+        self.fake_root_dir = os.path.join(self.data_root, "manipulated_sequences")
 
         self.real = real
         self.fake = fake
@@ -226,10 +227,11 @@ class FFv2_Dataset(Dataset):
 
 
 def get_loader(train=1, seq_length=300, batch_size=1, if_fg=True, if_land=True, if_bg=False,shuffle=True,
-               real_or_fake="both", real="all", fake="all", comp="c23",validate=False):
+               real_or_fake="both", real="all", fake="all", comp="c23",validate=False, data_root=""):
     
     _dataset = FFv2_Dataset(train=train, seq_length=seq_length, if_fg=if_fg, if_land=if_land, if_bg=if_bg, 
-                            real_or_fake=real_or_fake, real=real, fake=fake, comp=comp,validate=validate)
+                            real_or_fake=real_or_fake, real=real, fake=fake, comp=comp,validate=validate,
+                            data_root=data_root)
     
     return DataLoader(_dataset, batch_size=batch_size, shuffle=shuffle, pin_memory=True, num_workers=8)
     # return DataLoader(_dataset, batch_size=batch_size, shuffle=shuffle, pin_memory=True)

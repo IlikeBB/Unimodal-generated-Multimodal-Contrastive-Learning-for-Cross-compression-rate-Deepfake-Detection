@@ -1,6 +1,8 @@
 from __future__ import print_function, division
 
 import gc
+import csv
+import json
 import os
 import pickle
 import re
@@ -9,7 +11,7 @@ import warnings
 
 warnings.simplefilter("ignore", category=FutureWarning)
 
-os.environ["CUDA_VISIBLE_DEVICES"] = "2"
+os.environ["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES", "2")
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 
 sys.path.append("model")
@@ -30,6 +32,45 @@ from module.landmark_model import DualLRNet
 from module.rPPG_model import ViT_ST_ST_Compact3_TDC_gra_sharp
 from module.base_model import PAD_Classifier
 from module.clip import clip  # type: ignore
+
+
+class HFCLIPTextWrapper(torch.nn.Module):
+    def __init__(self, model, device):
+        super().__init__()
+        self.model = model
+        self.device = device
+
+    def encode_text(self, text_tokens):
+        attention_mask = (text_tokens != 0).long()
+        return self.model.get_text_features(
+            input_ids=text_tokens.to(self.device),
+            attention_mask=attention_mask.to(self.device),
+        )
+
+
+def load_clip_text_encoder(args, device):
+    clip_source = args.clip_path or "ViT-B/16"
+    if args.clip_path and os.path.isdir(args.clip_path):
+        from transformers import CLIPConfig, CLIPModel
+
+        cfg = CLIPConfig.from_pretrained(args.clip_path, local_files_only=True)
+        args.clip_embed_dim = int(cfg.projection_dim)
+        hf_model = CLIPModel.from_pretrained(args.clip_path, local_files_only=True).to(device)
+        hf_model.eval()
+        if args.freeze_clip:
+            for param in hf_model.parameters():
+                param.requires_grad = False
+        print(f"Loaded local HF CLIP text encoder from {args.clip_path} with embed_dim={args.clip_embed_dim}")
+        return HFCLIPTextWrapper(hf_model, device)
+
+    args.clip_embed_dim = 512
+    model_text, _ = clip.load(clip_source, device.type if hasattr(device, "type") else str(device))
+    if args.freeze_clip:
+        model_text.eval()
+        for param in model_text.parameters():
+            param.requires_grad = False
+    print(f"Loaded OpenAI CLIP text encoder {clip_source} with embed_dim={args.clip_embed_dim}")
+    return model_text
 
 
 def load_net(device, rPPG_path=None, LRNet_comp=None, model_text=None, args_set=None):
@@ -93,11 +134,11 @@ def build_experiment_name(args) -> str:
 
 def resolve_experiment_name_and_dir(args):
     built_name = build_experiment_name(args)
-    built_dir = os.path.abspath(f"./model_results/{built_name}/{args.finetune_dataset}/all/{args.subset}/")
+    built_dir = os.path.abspath(os.path.join(args.output_root, built_name, args.finetune_dataset, "all", args.subset))
     if os.path.isdir(built_dir):
         return built_name, built_dir
 
-    literal_dir = os.path.abspath(f"./model_results/{args.exper_name}/{args.finetune_dataset}/all/{args.subset}/")
+    literal_dir = os.path.abspath(os.path.join(args.output_root, args.exper_name, args.finetune_dataset, "all", args.subset))
     if os.path.isdir(literal_dir):
         return args.exper_name, literal_dir
 
@@ -225,6 +266,13 @@ gc.collect()
 torch.cuda.empty_cache()
 
 args = get_args()
+if args.data_root:
+    os.environ["FF_LANDMARK_ROOT"] = args.data_root
+torch.manual_seed(args.seed)
+if torch.cuda.is_available():
+    torch.cuda.manual_seed_all(args.seed)
+torch.backends.cudnn.benchmark = False
+torch.backends.cudnn.deterministic = True
 args.continue_model = False
 args.train_dataset = "VIPL"
 
@@ -236,7 +284,7 @@ exp_name, result_dir = resolve_experiment_name_and_dir(args)
 
 print(f"==========={args.subset} to {args.cross_subset}===========")
 
-log_path = f"2025_logger_beta03/test/{exp_name}/{args.finetune_dataset}/all/{args.subset}/"
+log_path = os.path.join(args.log_root, "test", exp_name, args.finetune_dataset, "all", args.subset)
 log_name = f"all_cos_fix_{args.subset}_2_{args.cross_subset}_{args.test_comp}"
 log = get_logger(log_path, log_name)
 
@@ -267,11 +315,12 @@ test_loader = get_loader(
     real="youtube",
     fake=fake_subset,
     comp=test_comp,
+    data_root=args.data_root,
 )
 
 print("len iter(test_loader) = ", len(iter(test_loader)))
 
-model_text, _ = clip.load("ViT-B/16", device.type)
+model_text = load_clip_text_encoder(args, device)
 model = load_net(
     device,
     rPPG_path="./module/rppg_weight/Physformer_VIPL_fold1.pkl",
@@ -293,6 +342,30 @@ output_name = (
 )
 with open(os.path.join(eval_result_save, output_name), "wb") as handle:
     pickle.dump({"labels": metrics_dict["labels"], "scores": metrics_dict["scores"]}, handle)
+
+metrics_dir = os.path.join(result_dir, "metrics")
+scores_dir = os.path.join(result_dir, "scores")
+os.makedirs(metrics_dir, exist_ok=True)
+os.makedirs(scores_dir, exist_ok=True)
+metrics_out = {
+    key: value
+    for key, value in metrics_dict.items()
+    if key not in {"labels", "scores", "subjects"}
+}
+metrics_out.update({
+    "subset": args.subset,
+    "cross_subset": fake_subset,
+    "test_comp": test_comp,
+    "checkpoint": ckpt_path,
+    "checkpoint_name": ckpt_name,
+})
+with open(os.path.join(metrics_dir, f"test_metrics_{args.subset}_to_{fake_subset}_{test_comp}.json"), "w", encoding="utf-8") as handle:
+    json.dump(metrics_out, handle, indent=2, sort_keys=True)
+with open(os.path.join(scores_dir, f"test_scores_{args.subset}_to_{fake_subset}_{test_comp}.csv"), "w", newline="", encoding="utf-8") as handle:
+    writer = csv.writer(handle)
+    writer.writerow(["subject", "label", "score", "prediction", "subset", "cross_subset", "test_comp"])
+    for subject, label, score in zip(metrics_dict["subjects"], metrics_dict["labels"], metrics_dict["scores"]):
+        writer.writerow([subject, label, float(score), int(score >= metrics_dict["threshold"]), args.subset, fake_subset, test_comp])
 
 log.info(
     f"{ckpt_name} | [{args.subset}_2_{fake_subset}] | "

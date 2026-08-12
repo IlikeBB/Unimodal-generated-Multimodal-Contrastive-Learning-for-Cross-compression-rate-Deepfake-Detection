@@ -3,7 +3,7 @@ import os, gc
 import warnings
 warnings.simplefilter("ignore", category=FutureWarning)
 
-os.environ["CUDA_VISIBLE_DEVICES"] = "4"
+os.environ["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES", "4")
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 import sys
 sys.path.append('model')
@@ -13,10 +13,12 @@ import torch
 import numpy as np
 import random
 import math
+import csv
+import json
 import torch.nn.functional as F
 import torch.nn as nn
 import sklearn.metrics as metrics
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import average_precision_score, f1_score, roc_auc_score, roc_curve
 
 from util.dataloader_FF_landmark import get_loader
 from util.optim_tools import optim_tools_opt
@@ -30,6 +32,52 @@ from module.landmark_model import DualLRNet
 from module.rPPG_model import ViT_ST_ST_Compact3_TDC_gra_sharp
 from module.base_model import PAD_Classifier
 from module.clip import clip # type: ignore
+
+
+class HFCLIPTextWrapper(nn.Module):
+    def __init__(self, model, device):
+        super().__init__()
+        self.model = model
+        self.device = device
+
+    def encode_text(self, text_tokens):
+        attention_mask = (text_tokens != 0).long()
+        return self.model.get_text_features(
+            input_ids=text_tokens.to(self.device),
+            attention_mask=attention_mask.to(self.device),
+        )
+
+
+def load_clip_text_encoder(args, device):
+    clip_source = args.clip_path or "ViT-B/16"
+    if args.clip_path and os.path.isdir(args.clip_path):
+        from transformers import CLIPConfig, CLIPModel
+
+        cfg = CLIPConfig.from_pretrained(args.clip_path, local_files_only=True)
+        args.clip_embed_dim = int(cfg.projection_dim)
+        hf_model = CLIPModel.from_pretrained(args.clip_path, local_files_only=True).to(device)
+        hf_model.eval()
+        if args.freeze_clip:
+            for param in hf_model.parameters():
+                param.requires_grad = False
+        print(f"Loaded local HF CLIP text encoder from {args.clip_path} with embed_dim={args.clip_embed_dim}")
+        return HFCLIPTextWrapper(hf_model, device)
+
+    args.clip_embed_dim = 512
+    model_text, _ = clip.load(clip_source, device.type if hasattr(device, "type") else str(device))
+    if args.freeze_clip:
+        model_text.eval()
+        for param in model_text.parameters():
+            param.requires_grad = False
+    print(f"Loaded OpenAI CLIP text encoder {clip_source} with embed_dim={args.clip_embed_dim}")
+    return model_text
+
+
+def compute_eer(labels, scores):
+    fpr, tpr, _ = roc_curve(labels, scores)
+    fnr = 1 - tpr
+    idx = int(np.nanargmin(np.absolute(fnr - fpr)))
+    return float((fpr[idx] + fnr[idx]) / 2)
 
 
 def normalize(x):
@@ -128,8 +176,8 @@ def setup_logging_and_dirs(args, exp_name, train_name):
     建立 logger 與輸出資料夾；若偵測到既有結果則直接終止避免覆寫。
     """
 
-    log = get_logger(f"2025_logger_beta03/train/{exp_name}/{args.finetune_dataset}/all/{args.subset}/", train_name)
-    result_dir = os.path.abspath(f"./model_results/{exp_name}/{args.finetune_dataset}/all/{args.subset}/")
+    log = get_logger(os.path.join(args.log_root, "train", exp_name, args.finetune_dataset, "all", args.subset), train_name)
+    result_dir = os.path.abspath(os.path.join(args.output_root, exp_name, args.finetune_dataset, "all", args.subset))
     weight_dir = os.path.join(result_dir, "weight")
 
     if os.path.isdir(weight_dir):
@@ -139,6 +187,8 @@ def setup_logging_and_dirs(args, exp_name, train_name):
         sys.exit(0)
 
     os.makedirs(weight_dir, exist_ok=True)
+    os.makedirs(os.path.join(result_dir, "metrics"), exist_ok=True)
+    os.makedirs(os.path.join(result_dir, "scores"), exist_ok=True)
     return log, result_dir, weight_dir
 
 
@@ -160,6 +210,15 @@ torch.cuda.empty_cache()
 
 # get parameter
 args = get_args()
+if args.data_root:
+    os.environ["FF_LANDMARK_ROOT"] = args.data_root
+random.seed(args.seed)
+np.random.seed(args.seed)
+torch.manual_seed(args.seed)
+if torch.cuda.is_available():
+    torch.cuda.manual_seed_all(args.seed)
+torch.backends.cudnn.benchmark = False
+torch.backends.cudnn.deterministic = True
 
 if args.finetune_dataset != "FF++":
     raise ValueError(f"Unsupported finetune_dataset: {args.finetune_dataset}. This project is FF++ only.")
@@ -184,6 +243,7 @@ train_loader_raw_real = get_loader(
     real="youtube",
     fake=args.subset,
     comp=args.train_rate,
+    data_root=args.data_root,
 )
 train_loader_raw_fake = get_loader(
     train=True,
@@ -195,6 +255,7 @@ train_loader_raw_fake = get_loader(
     real="youtube",
     fake=args.subset,
     comp=args.train_rate,
+    data_root=args.data_root,
 )
 valid_loader_raw = get_loader(
     train=True,
@@ -207,6 +268,7 @@ valid_loader_raw = get_loader(
     fake=args.subset,
     comp=args.train_rate,
     validate=True,
+    data_root=args.data_root,
 )
 print("Real Length:", len(train_loader_raw_real))
 print("Fake Length:", len(train_loader_raw_fake))
@@ -217,7 +279,7 @@ print(f"_model = {_model}")
 
 
 # text model
-model_text, _ = clip.load("ViT-B/16", 'cuda')
+model_text = load_clip_text_encoder(args, device)
 # model build
 model = load_net(device, rPPG_path="./module/rppg_weight/Physformer_VIPL_fold1.pkl", LRNet_comp=args.comp_1_loader,  model_text=model_text, args_set = args)
 # print("Using Physformer_VIPL_fold1.pkl")
@@ -236,14 +298,16 @@ if args.warmup:
     args.lr = args.lr
     args.min_lr = 1e-6  # 最小學習率
     # args.total_steps = (args.epoch * 711)//args.bs  # 總步數 = epoch * 每個 epoch 的步數
-    args.total_steps = args.epoch * sample_length_num
-    args.warmup_steps = int(0.1 * args.total_steps)  # 前 10% 步數作為 Warmup
+    args.total_steps = max(1, args.epoch * sample_length_num)
+    args.warmup_steps = max(1, int(0.1 * args.total_steps))  # 前 10% 步數作為 Warmup
     def warmup_cosine_lr_lambda(current_step):
         if current_step < args.warmup_steps:
             # Warmup 階段：學習率線性增加
             return current_step / args.warmup_steps
         else:
             # Cosine Annealing 階段
+            if args.total_steps <= args.warmup_steps:
+                return 1.0
             progress = (current_step - args.warmup_steps) / (args.total_steps - args.warmup_steps)
             return 0.5 * (1 + math.cos(math.pi * progress))
     opt_fg = optim_tools_opt(model = model, args = args)
@@ -266,6 +330,10 @@ dissimilar_label = torch.tensor([-1], dtype=torch.float).to(device)
 log.info(f"Training Parameter....[{args}]")
 log.info(f"Saving Path....[{result_dir}]")
 best_auc = 0.0
+best_epoch = None
+epochs_without_improvement = 0
+metrics_jsonl = os.path.join(result_dir, "metrics", "validation_metrics.jsonl")
+latest_scores_csv = os.path.join(result_dir, "scores", "validation_scores_latest.csv")
 for epoch in range(epoch_number, args.epoch):
     print(f"Start Training Epoch: {epoch}/{args.epoch}")
     current_lr = opt_fg.param_groups[0]['lr']
@@ -541,14 +609,62 @@ for epoch in range(epoch_number, args.epoch):
         acer = (apcer + npcer) / 2
         auc = roc_auc_score(true_labels, predicted_scores)
         acc = (true_positive + true_negative) / (true_positive + true_negative + false_positive + false_negative)
-        if auc>best_auc:
+        ap = average_precision_score(true_labels, predicted_scores)
+        predictions = [1 if score >= optimal_threshold else 0 for score in predicted_scores]
+        f1 = f1_score(true_labels, predictions, zero_division=0)
+        eer = compute_eer(true_labels, predicted_scores)
+        improved = auc > (best_auc + args.early_stop_min_delta)
+        if improved:
             best_auc = auc
+            best_epoch = epoch
+            epochs_without_improvement = 0
             torch.save(model.state_dict(), os.path.join(weight_dir, f'best_model_{args.subset}.pt'))
+        else:
+            epochs_without_improvement += 1
+        epoch_metrics = {
+            "subset": args.subset,
+            "train_rate": args.train_rate,
+            "epoch": epoch,
+            "val_auc": float(auc),
+            "best_auc": float(best_auc),
+            "best_epoch": best_epoch,
+            "val_ap": float(ap),
+            "val_eer": float(eer),
+            "val_acc": float(acc),
+            "val_f1": float(f1),
+            "apcer": float(apcer),
+            "npcer": float(npcer),
+            "acer": float(acer),
+            "tp": float(true_positive),
+            "tn": float(true_negative),
+            "fp": float(false_positive),
+            "fn": float(false_negative),
+            "early_stop_monitor": args.early_stop_monitor,
+            "early_stop_patience": args.early_stop_patience,
+            "early_stop_min_delta": args.early_stop_min_delta,
+            "epochs_without_improvement": epochs_without_improvement,
+        }
+        with open(metrics_jsonl, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(epoch_metrics, sort_keys=True) + "\n")
+        with open(latest_scores_csv, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["subject", "label", "score", "prediction", "subset", "train_rate", "epoch"])
+            for subject, label, score, prediction in zip(subjects, true_labels, predicted_scores, predictions):
+                writer.writerow([subject, label, float(score), prediction, args.subset, args.train_rate, epoch])
         # 更新日誌輸出
         log.info(
-            f"[Subset: {args.subset}] | Epoch {epoch} | ACER {acer:.5f} | APCER {apcer:.5f} | NPCER {npcer:.5f} | AUC {auc:.5f} | ACC {acc:.5f} | "
-            f"TP {true_positive:.0f} | FN {false_negative:.0f} | TN {true_negative:.0f} | FP {false_positive:.0f} | Best AUC: {best_auc:.5f}"
+            f"[Subset: {args.subset}] | Epoch {epoch} | ACER {acer:.5f} | APCER {apcer:.5f} | NPCER {npcer:.5f} | AUC {auc:.5f} | AP {ap:.5f} | EER {eer:.5f} | ACC {acc:.5f} | F1 {f1:.5f} | "
+            f"TP {true_positive:.0f} | FN {false_negative:.0f} | TN {true_negative:.0f} | FP {false_positive:.0f} | Best AUC: {best_auc:.5f} | EarlyStop {epochs_without_improvement}/{args.early_stop_patience}"
         )
+        if epochs_without_improvement >= args.early_stop_patience:
+            stop_msg = (
+                f"Early stopping triggered at epoch {epoch}; monitor={args.early_stop_monitor}, "
+                f"best_epoch={best_epoch}, best_auc={best_auc:.5f}, patience={args.early_stop_patience}, "
+                f"min_delta={args.early_stop_min_delta}"
+            )
+            print(stop_msg)
+            log.info(stop_msg)
+            break
         print("-"*100)
     
     gc.collect()

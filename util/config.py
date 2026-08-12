@@ -20,6 +20,20 @@ def get_args():
                         help="""
                         experiment name!!!!!
                         """)
+    parser.add_argument('--data_root', default="", type=str,
+                        help="FF++ landmark dataset root. Overrides FF_LANDMARK_ROOT.")
+    parser.add_argument('--output_root', default="./model_results", type=str,
+                        help="Root directory for checkpoints, metrics, and score artifacts.")
+    parser.add_argument('--log_root', default="2025_logger_beta03", type=str,
+                        help="Root directory for train/test log files.")
+    parser.add_argument('--clip_path', default="", type=str,
+                        help="Local CLIP model directory or OpenAI CLIP model name.")
+    parser.add_argument('--clip_embed_dim', default=512, type=int,
+                        help="Text feature dimension emitted by the configured CLIP encoder.")
+    parser.add_argument('--freeze_clip', default=True, type=str2bool,
+                        help="Freeze CLIP text encoder parameters during training.")
+    parser.add_argument('--seed', default=42, type=int,
+                        help="Random seed for Python, NumPy, and PyTorch.")
     parser.add_argument('--train_dataset', default="", type=str,
                         help="""
                         Options => C: COHFACE, P: PURE, U: UBFC, M: MR-NIRP, V: VIPL-HR,
@@ -65,6 +79,10 @@ def get_args():
     # ----------------- Validate-----------------
     parser.add_argument('--validate',action='store_true')
     parser.add_argument('--epoch_val', default=0, type=int,help="epoch validate")
+    parser.add_argument('--early_stop_monitor', default="val_auc", choices=["val_auc"], type=str)
+    parser.add_argument('--early_stop_patience', default=10, type=int)
+    parser.add_argument('--early_stop_min_delta', default=0.0, type=float)
+    parser.add_argument('--early_stop_mode', default="max", choices=["max"], type=str)
 
     # ----------------- FF++ config ----------------- 
     parser.add_argument('--subset', default="all", type=str,)

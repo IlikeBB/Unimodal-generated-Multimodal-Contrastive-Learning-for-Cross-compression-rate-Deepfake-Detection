@@ -77,7 +77,8 @@ class PAD_Classifier(nn.Module):
         self.LR_upsample_Linear = nn.Linear(64*2, embed_dim)
         
         # CLIP embedding dimension
-        self.text_downsample_linear = nn.Linear(512, embed_dim)
+        clip_embed_dim = getattr(self.args_set, "clip_embed_dim", dim_text)
+        self.text_downsample_linear = nn.Linear(clip_embed_dim, embed_dim)
         
         # init feature alingment
         self.custome_feature_alignment = FeatureAlignmentModule(training=self.training)
@@ -196,11 +197,11 @@ class PAD_Classifier(nn.Module):
                 pass
         
         if sim_or_dis == 1:
-            texts = clip.tokenize(real_text).cuda(non_blocking=True) # tokenize
-            other_texts = clip.tokenize(fake_text).cuda(non_blocking=True)
+            texts = clip.tokenize(real_text).to(video.device, non_blocking=True) # tokenize
+            other_texts = clip.tokenize(fake_text).to(video.device, non_blocking=True)
         elif sim_or_dis == -1:
-            texts = clip.tokenize(fake_text).cuda(non_blocking=True) #tokenize
-            other_texts = clip.tokenize(real_text).cuda(non_blocking=True)
+            texts = clip.tokenize(fake_text).to(video.device, non_blocking=True) #tokenize
+            other_texts = clip.tokenize(real_text).to(video.device, non_blocking=True)
         else:
             print("Waring:self.sim_or_dis")
 
